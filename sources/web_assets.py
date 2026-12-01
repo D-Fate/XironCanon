@@ -31,7 +31,7 @@ HTML_TEMPLATE = r"""<!doctype html>
       <button id="reset">Сбросить</button>
       <button id="save-png">Снимок PNG</button>
       <button id="save-svg">Снимок SVG</button>
-      <span id="summary" aria-live="polite">__COUNT__ записей</span>
+      <span id="summary" aria-live="polite"></span>
       <span id="export-status" role="status"></span>
       <div class="size-controls">
         <label for="label-size">
@@ -97,7 +97,7 @@ HTML_TEMPLATE = r"""<!doctype html>
     <div id="tooltip" hidden></div>
     <div id="detail" aria-live="polite">Выберите маркер, чтобы закрепить сведения о записи.</div>
     <details>
-      <summary>Исходные данные (__COUNT__ записей; таблица учитывает фильтр)</summary>
+      <summary>Исходные данные (таблица учитывает фильтр)</summary>
       <div class="table-scroll">
         <table>
           <thead><tr>__HEADER__</tr></thead>
@@ -422,7 +422,6 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
       "font-size": 10.5,
     },
   );
-  getElement("chart-subtitle").style.display = "none";
   const groupLegend = createSvgElement(
     "g",
     {
@@ -917,10 +916,10 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
     }
     const groupCount = selectedRows().length;
     getElement("summary").textContent = group
-      ? `Группа ${group}: ${groupCount} из ${rows.length}${query ? `; найдено ${count}` : ""}`
+      ? `Группа ${group}: ${groupCount}${query ? `; найдено ${count}` : ""}`
       : query
-        ? `Найдено ${count} из ${rows.length}`
-        : `${rows.length} записей`;
+        ? `Найдено ${count}`
+        : "";
     stateCaption.textContent =
       getElement("summary").textContent + (query ? ` · Поиск: ${searchInput.value.trim()}` : "");
     applyLegendSize();

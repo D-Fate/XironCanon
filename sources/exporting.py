@@ -220,11 +220,10 @@ def export_html(
         "__META__": script_json(metadata),
         "__HEADER__": header,
         "__TABLE__": table,
-        "__COUNT__": str(len(rows)),
     }
     # One pass: literal placeholder-looking cell values must not be expanded again.
     document = re.sub(
-        r"__SVG__|__DATA__|__META__|__HEADER__|__TABLE__|__COUNT__",
+        r"__SVG__|__DATA__|__META__|__HEADER__|__TABLE__",
         lambda match: substitutions[match.group()],
         load_html_template(),
     )

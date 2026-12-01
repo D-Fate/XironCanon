@@ -167,15 +167,6 @@ def draw_header(
         color="#223747",
         va="top",
     )
-    subtitle = fig.text(
-        0.068,
-        (header_top - 32) / height_pt,
-        f"{len(rows)} строк данных.",
-        fontsize=10.5,
-        color="#52616e",
-        va="top",
-    )
-    subtitle.set_gid("chart-subtitle")
     draw_legends(fig, rows, grayscale, shade, header_top, legend_height, bar_height)
     header = {
         "captionX": 0.068 * width_pt,
