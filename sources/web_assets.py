@@ -33,7 +33,8 @@ HTML_TEMPLATE = r"""<!doctype html>
       <button id="save-svg">Снимок SVG</button>
       <span id="summary" aria-live="polite"></span>
       <span id="export-status" role="status"></span>
-      <div class="size-controls">
+      <button id="toggle-sizes" aria-expanded="false" aria-controls="size-controls">Оформление</button>
+      <div id="size-controls" class="size-controls">
         <label for="label-size">
           Подписи
           <input
@@ -93,7 +94,11 @@ HTML_TEMPLATE = r"""<!doctype html>
       перетаскивание перемещает график. Снимок сохраняет текущий вид, включая выделение и масштаб.
       Наведите указатель или нажмите на точку для точных значений.
     </p>
-    <div id="chart">__SVG__</div>
+    <section id="chart-shell" aria-label="Интерактивный график">
+      <div id="mobile-legend" aria-label="Легенда графика"></div>
+      <p class="mobile-hint">Прокручивайте график в любую сторону. Кнопки +/− меняют масштаб; нажатие на точку открывает сведения.</p>
+      <div id="chart" tabindex="0" role="region" aria-label="График поэтов">__SVG__</div>
+    </section>
     <div id="tooltip" hidden></div>
     <div id="detail" aria-live="polite">Выберите маркер, чтобы закрепить сведения о записи.</div>
     <details>
@@ -276,6 +281,99 @@ p.note {
   font-size: 13px;
   color: #526574;
 }
+#mobile-legend,
+#toggle-sizes,
+.mobile-hint {
+  display: none;
+}
+/* Keep the desktop SVG and toolbar unchanged. Phones browse a larger canvas. */
+@media (max-width: 767px), (max-width: 1024px) and (pointer: coarse) {
+  header {
+    position: static;
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  header > label {
+    flex: 1;
+  }
+  #group {
+    flex: 1;
+    min-width: 0;
+  }
+  #search {
+    width: 100%;
+  }
+  input, select, button {
+    font-size: 16px;
+    min-height: 40px;
+  }
+  #toggle-sizes {
+    display: block;
+  }
+  .size-controls {
+    display: none;
+    width: 100%;
+    gap: 8px;
+  }
+  .size-controls.is-open {
+    display: flex;
+  }
+  .size-controls label {
+    width: 100%;
+  }
+  .size-controls input[type="range"] {
+    flex: 1;
+    min-width: 60px;
+    width: auto;
+  }
+  #summary:empty, #export-status:empty {
+    display: none;
+  }
+  p.note {
+    display: none;
+  }
+  #mobile-legend {
+    display: block;
+    position: sticky;
+    top: 0;
+    z-index: 11;
+    background: white;
+    border-bottom: 1px solid #dce3e8;
+  }
+  #mobile-legend > svg {
+    display: block;
+    width: 100%;
+  }
+  .mobile-hint {
+    display: block;
+    margin: 8px 12px;
+    font-size: 12px;
+    color: #526574;
+  }
+  #chart {
+    width: 100%;
+    height: 65vh;
+    height: 65svh;
+    min-height: 220px;
+    padding: 0;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  #chart > svg {
+    width: var(--mobile-chart-width, 2300px);
+    max-width: none;
+  }
+  #plot-viewport {
+    touch-action: pan-x pan-y pinch-zoom;
+    cursor: auto;
+  }
+  #chart #gender-legend, #chart #active-group-legend {
+    visibility: hidden;
+  }
+  #tooltip {
+    max-width: calc(100vw - 24px);
+  }
+}
 """
 
 
@@ -297,6 +395,13 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
   const searchInput = getElement("search");
   const groupSelect = getElement("group");
   const chart = document.querySelector("#chart>svg");
+  const chartScroller = getElement("chart");
+  const mobileLegend = getElement("mobile-legend");
+  // Match the CSS breakpoint, including phones held in landscape orientation.
+  const mobileScreen = matchMedia("(max-width: 767px), (max-width: 1024px) and (pointer: coarse)");
+  let legendSizeIsManual = false;
+  let mobileLayoutActive = false;
+  let mobileCanvasScale = 1;
   const viewport = getElement("plot-viewport");
   const plotFrame = {
     x: metadata.frame[0],
@@ -558,6 +663,119 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
       }
     }
     drawGroupLegend();
+    renderMobileLegend();
+  }
+
+  // The phone legend has its own viewport, outside the two-axis scroll area.
+  // Reuse the exported swatches so color and grayscale modes stay in sync.
+  function defaultLegendSize() {
+    if (!mobileScreen.matches) {
+      return metadata.header.legendFontSize;
+    }
+    return Math.round(Math.max(12, Math.min(16, chartScroller.clientWidth / 28)) * 2) / 2;
+  }
+  function renderMobileLegend() {
+    if (!mobileScreen.matches) {
+      return;
+    }
+    const width = mobileLegend.clientWidth;
+    const fontSize = sizes.legendFontSize;
+    const legend = createSvgElement("svg", {
+      width,
+      role: "img",
+    });
+    mobileLegend.replaceChildren(legend);
+    const title = groupSelect.value
+      ? `Группа ${groupSelect.value} · ${metadata.header.shading ? "число текстов" : "пол"}`
+      : metadata.header.shading ? "Пол и число текстов" : "Пол";
+    legend.setAttribute("aria-label", title);
+    const lineHeight = fontSize * 1.4;
+    let y = 10 + fontSize;
+    let line = appendSvgText(legend, 12, y, "", {"font-size": fontSize, "font-weight": "bold"});
+    for (const word of title.split(" ")) {
+      const previous = line.textContent;
+      line.textContent = previous ? `${previous} ${word}` : word;
+      if (previous && line.getComputedTextLength() > width - 24) {
+        line.textContent = previous;
+        y += lineHeight;
+        line = appendSvgText(legend, 12, y, word, {"font-size": fontSize, "font-weight": "bold"});
+      }
+    }
+    const barX = 12 + fontSize * 1.7;
+    const barWidth = width - barX - fontSize * 1.4;
+    const rowHeight = Math.max(14, fontSize);
+    y += 12;
+    for (const [index, row] of legendParts.rows.entries()) {
+      appendSvgText(legend, 12, y + rowHeight * 0.8, index ? "Ж" : "М", {"font-size": fontSize});
+      const sourceImage = row.swatch.el.matches("image")
+        ? row.swatch.el : row.swatch.el.querySelector("image");
+      if (sourceImage) {
+        const swatch = sourceImage.cloneNode(true);
+        swatch.removeAttribute("id");
+        swatch.removeAttribute("transform");
+        swatch.removeAttribute("style");
+        for (const [key, value] of Object.entries({x: barX, y, width: barWidth, height: rowHeight, preserveAspectRatio: "none"})) {
+          swatch.setAttribute(key, value);
+        }
+        legend.append(swatch);
+      } else {
+        const paint = row.swatch.el.matches("use,path")
+          ? row.swatch.el : row.swatch.el.querySelector("use,path");
+        createSvgElement("circle", {
+          cx: barX + rowHeight / 2, cy: y + rowHeight / 2, r: rowHeight / 2 - 1,
+          fill: paint.style.fill, stroke: paint.style.stroke,
+        }, legend);
+      }
+      y += rowHeight + 6;
+    }
+    const maximum = Math.max(...rows.map((row) => row["Тексты"]));
+    for (const part of legendParts.ticks) {
+      const value = Number(part.el.id.replace("legend-tick-", ""));
+      appendSvgText(legend, barX + barWidth * (value - 1) / Math.max(1, maximum - 1), y + fontSize,
+        value, {"text-anchor": "middle", "font-size": fontSize});
+    }
+    const height = y + (legendParts.ticks.length ? lineHeight : 0) + 8;
+    legend.setAttribute("height", height);
+    legend.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  }
+  function focusMobileSelection() {
+    if (!mobileScreen.matches) {
+      return;
+    }
+    const selected = selectedRows();
+    const topBand = Math.max(...selected.map((row) => row["Источники"]));
+    const anchors = selected.filter((row) => row["Источники"] === topBand)
+      .map((row) => metadata.visuals[String(row._row)].anchor);
+    const x = anchors.reduce((sum, anchor) => sum + screenX(anchor[0]), 0) / anchors.length;
+    const y = Math.min(...anchors.map((anchor) => screenY(anchor[1])));
+    chartScroller.scrollLeft = x * mobileCanvasScale - chartScroller.clientWidth / 2;
+    chartScroller.scrollTop = Math.max(0, y * mobileCanvasScale - 70);
+  }
+  function updateResponsiveLayout() {
+    const wasMobile = mobileLayoutActive;
+    const centerX = (chartScroller.scrollLeft + chartScroller.clientWidth / 2) / mobileCanvasScale;
+    const centerY = (chartScroller.scrollTop + chartScroller.clientHeight / 2) / mobileCanvasScale;
+    mobileLayoutActive = mobileScreen.matches;
+    if (mobileLayoutActive) {
+      // One SVG point stays close to one CSS pixel; never fit the full plot to a phone.
+      mobileCanvasScale = Math.max(0.9, Math.min(1.15, Math.min(innerWidth, innerHeight) / 390));
+      chartScroller.style.setProperty("--mobile-chart-width", `${metadata.width * mobileCanvasScale}px`);
+    } else {
+      chartScroller.style.removeProperty("--mobile-chart-width");
+      mobileLegend.replaceChildren();
+    }
+    if (!legendSizeIsManual) {
+      legendSizeInput.value = defaultLegendSize();
+    }
+    applyLegendSize();
+    if (mobileLayoutActive && !wasMobile) {
+      focusMobileSelection();
+    } else if (mobileLayoutActive) {
+      chartScroller.scrollLeft = centerX * mobileCanvasScale - chartScroller.clientWidth / 2;
+      chartScroller.scrollTop = centerY * mobileCanvasScale - chartScroller.clientHeight / 2;
+    } else if (wasMobile) {
+      chartScroller.scrollTo(0, 0);
+    }
   }
   function applyAxisSize() {
     sizes.axisFontSize = Number(axisSizeInput.value);
@@ -708,7 +926,15 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
       h: plotFrame.h * ratio,
     });
   }
-  function zoomAt(factor, px = plotFrame.x + plotFrame.w / 2, py = plotFrame.y + plotFrame.h / 2) {
+  function zoomAt(factor, px, py) {
+    if (px === undefined) {
+      px = mobileScreen.matches
+        ? (chartScroller.scrollLeft + chartScroller.clientWidth / 2) / mobileCanvasScale
+        : plotFrame.x + plotFrame.w / 2;
+      py = mobileScreen.matches
+        ? (chartScroller.scrollTop + chartScroller.clientHeight / 2) / mobileCanvasScale
+        : plotFrame.y + plotFrame.h / 2;
+    }
     autoFitEnabled = false;
     const w = Math.max(plotFrame.w * 0.08, Math.min(plotFrame.w * 3, camera.w * factor));
     const ratio = w / camera.w;
@@ -884,7 +1110,8 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
   function resetSizes(refit = true) {
     labelSizeInput.value = metadata.fontSize;
     markerSizeInput.value = 100;
-    legendSizeInput.value = metadata.header.legendFontSize;
+    legendSizeIsManual = false;
+    legendSizeInput.value = defaultLegendSize();
     axisSizeInput.value = metadata.header.axisFontSize;
     applySizes(refit);
   }
@@ -960,7 +1187,7 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
   }
   // Snapshot clones include the current camera, filters and all four size settings.
   function createSvgSnapshot() {
-    const clone = chart.cloneNode(true);
+    let clone = chart.cloneNode(true);
     clone.setAttribute("xmlns", SVG_NAMESPACE);
     clone.setAttribute("width", metadata.width);
     clone.setAttribute("height", metadata.height);
@@ -969,18 +1196,52 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
       el.removeAttribute("tabindex");
       el.removeAttribute("role");
     });
+    let width = metadata.width;
+    let height = metadata.height;
+    if (mobileScreen.matches) {
+      // Save the scrolled portion seen on the phone, together with its pinned legend.
+      const legend = mobileLegend.firstElementChild.cloneNode(true);
+      const legendHeight = Number(legend.getAttribute("height"));
+      width = chartScroller.clientWidth;
+      height = chartScroller.clientHeight + legendHeight;
+      clone.querySelectorAll("#gender-legend, #active-group-legend").forEach((el) => {
+        el.style.visibility = "hidden";
+      });
+      const visibleBox = [chartScroller.scrollLeft, chartScroller.scrollTop,
+        width, chartScroller.clientHeight].map((value) => value / mobileCanvasScale);
+      clone.setAttribute("viewBox", visibleBox.join(" "));
+      clone.setAttribute("x", "0");
+      clone.setAttribute("y", legendHeight);
+      clone.setAttribute("width", width);
+      clone.setAttribute("height", chartScroller.clientHeight);
+      clone.setAttribute("preserveAspectRatio", "none");
+      clone.setAttribute("overflow", "hidden");
+      const snapshot = createSvgElement("svg", {
+        xmlns: SVG_NAMESPACE, width, height, viewBox: `0 0 ${width} ${height}`,
+      });
+      createSvgElement("rect", {width, height, fill: "white"}, snapshot);
+      snapshot.append(legend, clone);
+      clone = snapshot;
+    }
     const state = createSvgElement("metadata");
     state.textContent = JSON.stringify({
       group: groupSelect.value || null,
       search: searchInput.value,
       camera,
       sizes,
+      ...(mobileScreen.matches ? {scroll: {
+        left: chartScroller.scrollLeft, top: chartScroller.scrollTop, scale: mobileCanvasScale,
+      }} : {}),
       created: new Date().toISOString(),
     });
     clone.prepend(state);
-    return new Blob([new XMLSerializer().serializeToString(clone)], {
-      type: "image/svg+xml;charset=utf-8",
-    });
+    return {
+      blob: new Blob([new XMLSerializer().serializeToString(clone)], {
+        type: "image/svg+xml;charset=utf-8",
+      }),
+      width,
+      height,
+    };
   }
   function snapshotFilename(ext) {
     const group = groupSelect.value ? "group-" + groupSelect.value : "all";
@@ -1002,7 +1263,7 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
     getElement("export-status").textContent = "Создаётся снимок…";
     let imageUrl;
     try {
-      const blob = createSvgSnapshot();
+      const {blob, width, height} = createSvgSnapshot();
       if (format === "svg") {
         downloadBlob(blob, snapshotFilename("svg"));
       } else {
@@ -1014,10 +1275,10 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
             reject(new Error("Браузер не смог прочитать SVG. Попробуйте снимок SVG."));
           img.src = imageUrl;
         });
-        const scale = Math.min(2, 8192 / Math.max(metadata.width, metadata.height));
+        const scale = Math.min(2, 8192 / Math.max(width, height));
         const canvas = document.createElement("canvas");
-        canvas.width = Math.round(metadata.width * scale);
-        canvas.height = Math.round(metadata.height * scale);
+        canvas.width = Math.round(width * scale);
+        canvas.height = Math.round(height * scale);
         const context = canvas.getContext("2d");
         if (!context) {
           throw new Error("Не удалось создать изображение");
@@ -1045,7 +1306,10 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
   function bindSizeControls() {
     labelSizeInput.addEventListener("input", () => applySizes());
     markerSizeInput.addEventListener("input", () => applySizes());
-    legendSizeInput.addEventListener("input", applyLegendSize);
+    legendSizeInput.addEventListener("input", () => {
+      legendSizeIsManual = true;
+      applyLegendSize();
+    });
     axisSizeInput.addEventListener("input", applyAxisSize);
     getElement("reset-sizes").onclick = () => resetSizes();
   }
@@ -1060,7 +1324,7 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
       title.textContent = describeRow(row);
       el.prepend(title);
       el.addEventListener("pointerenter", (event) => {
-        if (dragState) {
+        if (dragState || (mobileScreen.matches && event.pointerType === "touch")) {
           return;
         }
         tooltip.textContent = describeRow(row);
@@ -1068,7 +1332,7 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
         moveTooltip(event.clientX, event.clientY);
       });
       el.addEventListener("pointermove", (event) => {
-        if (!dragState) {
+        if (!dragState && !(mobileScreen.matches && event.pointerType === "touch")) {
           moveTooltip(event.clientX, event.clientY);
         }
       });
@@ -1096,6 +1360,9 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
     viewport.addEventListener(
       "wheel",
       (event) => {
+        if (mobileScreen.matches) {
+          return;
+        }
         event.preventDefault();
         const p = pointerPosition(event);
         zoomAt(event.deltaY > 0 ? 1.14 : 1 / 1.14, p.x, p.y);
@@ -1106,7 +1373,7 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
       },
     );
     viewport.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) {
+      if (mobileScreen.matches || event.button !== 0) {
         return;
       }
       const p = pointerPosition(event);
@@ -1151,21 +1418,42 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
       applySizes(false);
       applyFilters();
       fitSelection();
+      focusMobileSelection();
     });
     getElement("plus").onclick = () => zoomAt(1 / 1.25);
     getElement("minus").onclick = () => zoomAt(1.25);
-    getElement("fit").onclick = fitSelection;
+    getElement("fit").onclick = () => {
+      fitSelection();
+      focusMobileSelection();
+    };
     getElement("reset").onclick = () => {
       groupSelect.value = "";
       searchInput.value = "";
       resetSizes(false);
       applyFilters();
       fitSelection();
+      focusMobileSelection();
       detail.textContent = "Выберите маркер, чтобы закрепить сведения о записи.";
       document.querySelectorAll("tr.selected").forEach((t) => t.classList.remove("selected"));
     };
     getElement("save-png").onclick = () => saveSnapshot("png");
     getElement("save-svg").onclick = () => saveSnapshot("svg");
+    getElement("toggle-sizes").onclick = () => {
+      const expanded = getElement("size-controls").classList.toggle("is-open");
+      getElement("toggle-sizes").setAttribute("aria-expanded", expanded);
+    };
+  }
+  function bindResponsiveLayout() {
+    let pendingFrame;
+    const schedule = () => {
+      cancelAnimationFrame(pendingFrame);
+      pendingFrame = requestAnimationFrame(updateResponsiveLayout);
+    };
+    window.addEventListener("resize", schedule);
+    mobileScreen.addEventListener("change", schedule);
+    // Scrolling can cancel a touch gesture; keep the browser in control of it.
+    chartScroller.addEventListener("scroll", () => { tooltip.hidden = true; }, {passive: true});
+    updateResponsiveLayout();
   }
   function initialize() {
     bindSizeControls();
@@ -1177,6 +1465,7 @@ JAVASCRIPT = r"""/** Offline SVG viewer. All lengths use SVG points, with Y incr
     setCamera({
       ...plotFrame,
     });
+    bindResponsiveLayout();
   }
   initialize();
 })();
